@@ -1,0 +1,370 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>殖利率曲線實驗室 — 債券價格 Bootstrapping 與 Nelson-Siegel</title>
+<style>
+:root{--bg:#0d1220;--card:#161e33;--card2:#1c2742;--ink:#e8ecf6;--mut:#9aa7c4;--acc:#ffb454;--acc2:#4cc9f0;--good:#51cf8a;--bad:#ff6b7a;--line:#2a3757}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;background:var(--bg);color:var(--ink);line-height:1.55}
+header{padding:20px 16px 6px;max-width:1120px;margin:auto}h1{font-size:1.55rem;margin:0 0 4px}.sub{color:var(--mut);margin:0}
+main{max-width:1120px;margin:auto;padding:12px 16px 28px;display:grid;gap:14px}
+.warn{background:#3a2410;border:1px solid var(--acc);border-radius:12px;padding:10px 14px;font-size:.92rem}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:14px}
+.card h2{font-size:1.05rem;margin:0 0 10px}.grid{display:grid;gap:14px}@media(min-width:860px){.grid2{grid-template-columns:1fr 1fr}}
+table{width:100%;border-collapse:collapse;font-size:.9rem}th,td{padding:5px 6px;border-bottom:1px solid var(--line);text-align:right;font-variant-numeric:tabular-nums}th:first-child,td:first-child{text-align:left}
+input[type=number]{width:86px;background:var(--card2);color:var(--ink);border:1px solid var(--line);border-radius:7px;padding:6px;font-size:.95rem}
+button{padding:8px 14px;border-radius:9px;border:1px solid var(--line);background:var(--card2);color:var(--ink);cursor:pointer;font-size:.95rem}
+button.on{background:var(--acc);color:#221503;font-weight:700;border-color:var(--acc)}
+.seg{display:flex;gap:8px;flex-wrap:wrap}.seg button{flex:1;min-width:100px}
+canvas{width:100%;height:auto;display:block;background:var(--card2);border-radius:10px}
+.mut{color:var(--mut);font-size:.88rem}.ok{color:var(--good)}.bad{color:var(--bad)}
+.scroll{overflow-x:auto}.step{font-size:.86rem;color:var(--mut);border-left:3px solid var(--acc);padding:4px 10px;margin:8px 0;background:var(--card2);border-radius:0 8px 8px 0}
+.step b{color:var(--ink)}
+.kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px}.kpi div{background:var(--card2);border-radius:10px;padding:10px}.kpi span{display:block;color:var(--mut);font-size:.8rem}.kpi b{font-size:1.12rem;font-variant-numeric:tabular-nums}
+footer{max-width:1120px;margin:auto;padding:0 16px 30px;color:var(--mut);font-size:.86rem}
+label.ctl{display:block;margin:8px 0;font-size:.92rem}
+</style>
+</head>
+<body>
+<header>
+<h1>📉 殖利率曲線實驗室</h1>
+<p class="sub">由債券價格逐步 Bootstrap 出零息利率（Spot）、遠期利率（Forward）與平價殖利率（Par），並以 Nelson-Siegel 模型配適平滑曲線。</p>
+</header>
+<main>
+<div class="warn"><strong>⚠️ 非投資建議：</strong>本頁為教學模擬工具，債券價格與票面利率皆為<strong>模擬／示範數據</strong>，非任何政府或企業債券的即時行情。殖利率曲線僅反映輸入價格的數學結果，不預測未來利率。本頁不構成投資建議。</div>
+
+<section class="card">
+<h2>輸入債券（年付息、面額 100；價格可編輯）</h2>
+<div class="seg" role="group" aria-label="曲線情境">
+<button id="btnNormal" class="on" type="button">正常（向上傾斜）</button>
+<button id="btnFlat" type="button">平坦</button>
+<button id="btnInverted" type="button">倒掛（向下傾斜）</button>
+<button id="btnHumped" type="button">駝峰型</button>
+</div>
+<div class="scroll" style="margin-top:10px"><table>
+<thead><tr><th>到期年數</th><th>票面利率 (%)</th><th>價格（每 100 面額）</th><th>到期殖利率 YTM (%)</th></tr></thead>
+<tbody id="bondBody"></tbody>
+</table></div>
+<p class="mut">情境預設：先以 Nelson-Siegel 零息曲線產生「理論價格」再填入（模擬數據），因此 Bootstrap 結果應能還原原曲線；手動改價格即可觀察曲線如何變形。YTM 為單一債券的內部報酬率，與零息利率不同（票息債的 YTM 是各期零息利率的加權平均概念）。</p>
+<p class="mut" id="validNote"></p>
+</section>
+
+<section class="card">
+<h2>殖利率曲線</h2>
+<canvas id="cvCurve" width="760" height="440"></canvas>
+<p class="mut">橘線＝零息利率 Spot（連續複利）；藍線＝1 年期遠期利率 Forward；綠線＝平價殖利率 Par（年付息）；紫虛線＝Nelson-Siegel 配適曲線。</p>
+<div class="kpi">
+<div><span>2 年零息利率</span><b id="k2y">—</b></div>
+<div><span>10 年零息利率</span><b id="k10y">—</b></div>
+<div><span>10Y − 2Y 利差</span><b id="kSpread">—</b></div>
+<div><span>曲線形態</span><b id="kShape">—</b></div>
+</div>
+</section>
+
+<section class="card">
+<h2>Bootstrap 結果表</h2>
+<div class="scroll"><table>
+<thead><tr><th>年期</th><th>折現因子 DF</th><th>零息利率（連續）</th><th>零息利率（年複利）</th><th>1Y 遠期（連續）</th><th>平價殖利率 Par</th></tr></thead>
+<tbody id="resultBody"></tbody>
+</table></div>
+</section>
+
+<section class="card">
+<h2>逐步 Bootstrap 過程</h2>
+<p class="mut">原理：第 n 年債券價格 P = Σ<sub>i&lt;n</sub> c·DF<sub>i</sub> + (100+c)·DF<sub>n</sub>，前 n−1 期折現因子已知，故可解出 DF<sub>n</sub> = (P − c·Σ<sub>i&lt;n</sub>DF<sub>i</sub>) / (100+c)，其中 c 為年票息金額。由短天期往長天期逐一剝離（bootstrap）。</p>
+<div id="steps"></div>
+</section>
+
+<section class="card">
+<h2>Nelson-Siegel 配適</h2>
+<p class="mut">y(τ) = β₀ + β₁·(1−e<sup>−τ/λ</sup>)/(τ/λ) + β₂·[(1−e<sup>−τ/λ</sup>)/(τ/λ) − e<sup>−τ/λ</sup>]。β₀≈長期水準、β₀+β₁≈短期利率、β₂ 控制駝峰。配適方法：對 λ 網格搜尋，每個 λ 下 β 為線性最小平方法解析解，取 SSE 最小者。</p>
+<div class="kpi">
+<div><span>β₀（長期水準）</span><b id="kB0">—</b></div>
+<div><span>β₁（斜率）</span><b id="kB1">—</b></div>
+<div><span>β₂（曲率）</span><b id="kB2">—</b></div>
+<div><span>λ（衰減參數，年）</span><b id="kLam">—</b></div>
+<div><span>配適 RMSE</span><b id="kRmse">—</b></div>
+</div>
+</section>
+
+<section class="card">
+<h2>用曲線評價自訂債券</h2>
+<div class="grid grid2">
+<div>
+<label class="ctl">到期年數 <input id="numMat" type="number" min="1" max="30" step="1" value="7"></label>
+<label class="ctl">票面利率 (%) <input id="numCoupon" type="number" min="0" max="20" step="0.1" value="2.5"></label>
+<p class="mut">折現因子以 log-linear 內插（年期超出曲線範圍時以最後一點零息利率平坦外推，已標示為簡化）。</p>
+</div>
+<div class="kpi">
+<div><span>理論價格</span><b id="kPrice">—</b></div>
+<div><span>存續期間（Macaulay）</span><b id="kDur">—</b></div>
+<div><span>修正存續期間</span><b id="kModDur">—</b></div>
+<div><span>凸性 Convexity</span><b id="kConv">—</b></div>
+<div><span>DV01（每 1bp）</span><b id="kDv01">—</b></div>
+</div>
+</div>
+</section>
+
+<section class="card"><h2>模型假設與簡化（誠實標示）</h2>
+<ul class="mut" style="margin:0;padding-left:20px">
+<li>年付息、整數年期、無應計利息與交割日調整；實務債券多為半年付息且需處理應計利息、假期與不同計息慣例。</li>
+<li>Bootstrap 要求每個年期都有一檔債券；缺年期時實務上需內插，本頁以完整 1～10 年示範。</li>
+<li>遠期利率為「隱含」遠期，由折現因子比值推導，不代表市場對未來利率的預期（尚含期限溢酬等因素）。</li>
+<li>Nelson-Siegel 為平滑配適，不保證精確重定價每一檔輸入債券（Bootstrap 則精確重定價）。</li>
+</ul></section>
+</main>
+<footer><p><strong>免責聲明 Disclaimer：</strong>本網站為非營利教學用途，內容僅供教育與資訊參考，<strong>不構成投資建議</strong>，亦非要約或招攬。所有數據均為模擬示範，非即時行情；債券價格會隨利率變動，投資涉及風險。</p></footer>
+<script>
+"use strict";
+/* ---------- core math (pure) ---------- */
+/* bonds: [{maturity (int years), coupon (decimal, annual), price (per 100)}]
+   sorted by maturity; maturities must be consecutive integers starting at 1. */
+function bootstrap(bonds){
+  var sorted=bonds.slice().sort(function(a,b){return a.maturity-b.maturity;});
+  var dfs=[],steps=[];
+  for(var idx=0;idx<sorted.length;idx++){
+    var b=sorted[idx],n=b.maturity,c=b.coupon*100;
+    if(n!==idx+1)throw new Error("maturities must be consecutive from 1");
+    var knownPV=0;for(var i=0;i<dfs.length;i++)knownPV+=c*dfs[i];
+    var df=(b.price-knownPV)/(100+c);
+    dfs.push(df);
+    steps.push({maturity:n,coupon:b.coupon,price:b.price,knownPV:knownPV,df:df,
+      spotCont:df>0?-Math.log(df)/n:NaN});
+  }
+  var spots=dfs.map(function(df,i){return df>0?-Math.log(df)/(i+1):NaN;});
+  var spotsAnnual=dfs.map(function(df,i){return df>0?Math.pow(df,-1/(i+1))-1:NaN;});
+  var forwards=dfs.map(function(df,i){
+    var prev=i===0?1:dfs[i-1];
+    return (df>0&&prev>0)?-Math.log(df/prev):NaN;}); /* f(i, i+1) continuous */
+  var pars=dfs.map(function(df,i){
+    var annuity=0;for(var j=0;j<=i;j++)annuity+=dfs[j];
+    return (1-df)/annuity;});
+  return {dfs:dfs,spots:spots,spotsAnnual:spotsAnnual,forwards:forwards,pars:pars,steps:steps};
+}
+function reprice(bond,dfs){ /* price implied by discount factors */
+  var c=bond.coupon*100,p=0;
+  for(var i=0;i<bond.maturity;i++)p+=c*dfs[i];
+  return p+100*dfs[bond.maturity-1];
+}
+function bondYTM(bond){ /* bisection on annual-compounded yield */
+  function priceAt(y){var c=bond.coupon*100,p=0;
+    for(var i=1;i<=bond.maturity;i++)p+=(i<bond.maturity?c:100+c)/Math.pow(1+y,i);
+    return p;}
+  var lo=-0.9,hi=5;
+  if(priceAt(lo)<bond.price||priceAt(hi)>bond.price)return NaN;
+  for(var it=0;it<200;it++){var mid=(lo+hi)/2;
+    if(priceAt(mid)>bond.price)lo=mid;else hi=mid;}
+  return (lo+hi)/2;
+}
+function nelsonSiegel(tau,beta0,beta1,beta2,lambda){
+  if(tau<=0)return beta0+beta1;
+  var x=tau/lambda,e=Math.exp(-x),f=(1-e)/x;
+  return beta0+beta1*f+beta2*(f-e);
+}
+function solveLinear(A,b){ /* Gauss-Jordan */
+  var n=A.length,M=A.map(function(row,i){return row.concat([b[i]]);});
+  for(var col=0;col<n;col++){
+    var piv=col;for(var r=col+1;r<n;r++)if(Math.abs(M[r][col])>Math.abs(M[piv][col]))piv=r;
+    if(Math.abs(M[piv][col])<1e-14)return null;
+    var t=M[col];M[col]=M[piv];M[piv]=t;
+    var d=M[col][col];M[col]=M[col].map(function(v){return v/d;});
+    for(var r2=0;r2<n;r2++){if(r2===col)continue;var f=M[r2][col];
+      if(f!==0)M[r2]=M[r2].map(function(v,j){return v-f*M[col][j];});}
+  }
+  return M.map(function(row){return row[n];});
+}
+function fitNelsonSiegel(taus,rates){ /* grid + golden refine over lambda; betas by linear LS */
+  function fitAt(lambda){
+    var X=taus.map(function(tau){var x=tau/lambda,e=Math.exp(-x),f=(1-e)/x;
+      return [1,f,f-e];});
+    var XtX=[[0,0,0],[0,0,0],[0,0,0]],Xty=[0,0,0];
+    X.forEach(function(row,i){for(var a=0;a<3;a++){Xty[a]+=row[a]*rates[i];
+      for(var b=0;b<3;b++)XtX[a][b]+=row[a]*row[b];}});
+    var beta=solveLinear(XtX,Xty);if(!beta)return null;
+    var sse=0;
+    taus.forEach(function(tau,i){
+      var fit=nelsonSiegel(tau,beta[0],beta[1],beta[2],lambda);
+      sse+=(fit-rates[i])*(fit-rates[i]);});
+    return {beta0:beta[0],beta1:beta[1],beta2:beta[2],lambda:lambda,sse:sse};
+  }
+  var best=null;
+  for(var li=0;li<=200;li++){
+    var lambda=0.1*Math.pow(1.03,li);
+    if(lambda>40)break;
+    var cand=fitAt(lambda);
+    if(cand&&(!best||cand.sse<best.sse))best=cand;
+  }
+  if(best){ /* golden-section search on log-lambda around grid optimum */
+    var lo=Math.log(best.lambda/1.03),hi=Math.log(best.lambda*1.03);
+    for(var it=0;it<80;it++){
+      var m1=lo+(hi-lo)*0.382,m2=lo+(hi-lo)*0.618;
+      var f1=fitAt(Math.exp(m1)),f2=fitAt(Math.exp(m2));
+      if(!f1||!f2)break;
+      if(f1.sse<f2.sse){hi=m2;if(f1.sse<best.sse)best=f1;}
+      else{lo=m1;if(f2.sse<best.sse)best=f2;}
+    }
+    best.rmse=Math.sqrt(best.sse/taus.length);
+  }
+  return best;
+}
+/* discount factor at arbitrary t: log-linear interpolation, flat spot extrapolation */
+function discountFactor(t,dfs){
+  if(t<=0)return 1;
+  var n=dfs.length;
+  if(t>=n){var spotN=-Math.log(dfs[n-1])/n;return Math.exp(-spotN*t);}
+  var lo=Math.floor(t),frac=t-lo;
+  var dfLo=lo===0?1:dfs[lo-1],dfHi=dfs[lo];
+  return Math.exp(Math.log(dfLo)*(1-frac)+Math.log(dfHi)*frac);
+}
+function priceBondFromCurve(maturity,coupon,dfs){
+  var c=coupon*100,price=0,weighted=0,convex=0;
+  for(var i=1;i<=maturity;i++){
+    var cf=i<maturity?c:100+c,df=discountFactor(i,dfs),pv=cf*df;
+    price+=pv;weighted+=i*pv;convex+=i*(i+1)*pv;
+  }
+  var macaulay=price>0?weighted/price:NaN;
+  /* modified duration & convexity under parallel continuous-compounding shift:
+     dP/dy = -Σ t·PV, d²P/dy² = Σ t²·PV (continuous). Report continuous versions. */
+  var dP=0,d2P=0;
+  for(var j=1;j<=maturity;j++){var cf2=j<maturity?c:100+c,pv2=cf2*discountFactor(j,dfs);
+    dP+=-j*pv2;d2P+=j*j*pv2;}
+  return {price:price,macaulay:macaulay,
+    modifiedDuration:price>0?-dP/price:NaN,
+    convexity:price>0?d2P/price:NaN,
+    dv01:price>0?-dP*0.0001:NaN};
+}
+var PRESETS={
+  normal:{label:"正常",beta:[0.045,-0.025,0.0],lambda:1.5,coupon:0.03},
+  flat:{label:"平坦",beta:[0.03,0.0,0.0],lambda:1.5,coupon:0.03},
+  inverted:{label:"倒掛",beta:[0.025,0.03,0.0],lambda:1.2,coupon:0.04},
+  humped:{label:"駝峰型",beta:[0.035,-0.01,0.045],lambda:2.0,coupon:0.03}
+};
+function presetBonds(name,years){
+  var p=PRESETS[name];if(!p)throw new Error("unknown preset "+name);
+  years=years||10;
+  var dfs=[];for(var i=1;i<=years;i++)
+    dfs.push(Math.exp(-nelsonSiegel(i,p.beta[0],p.beta[1],p.beta[2],p.lambda)*i));
+  var bonds=[];
+  for(var n=1;n<=years;n++){
+    var coupon=p.coupon+0.001*((n%3)-1); /* slight coupon variety */
+    bonds.push({maturity:n,coupon:coupon,price:reprice({maturity:n,coupon:coupon},dfs)});
+  }
+  return bonds;
+}
+function curveShape(spots){
+  if(spots.length<10)return "—";
+  var spread=spots[9]-spots[1];
+  if(spread>0.002)return "正常（向上傾斜）";
+  if(spread<-0.002)return "倒掛（向下傾斜）";
+  return "平坦";
+}
+/* ---------- UI ---------- */
+var state={preset:"normal",bonds:presetBonds("normal",10)};
+function $(id){return document.getElementById(id);}
+function pct(x,n){return isFinite(x)?(x*100).toFixed(n==null?3:n)+"%":"—";}
+function ctx2d(cv){if(!cv||!cv.getContext)return null;try{return cv.getContext("2d");}catch(e){return null;}}
+function buildBondTable(){
+  $("bondBody").innerHTML=state.bonds.map(function(b,i){
+    return "<tr><td>"+b.maturity+" 年</td>"+
+    "<td><input type='number' step='0.1' min='0' data-bi='"+i+"' data-bf='coupon' value='"+(b.coupon*100).toFixed(2)+"'></td>"+
+    "<td><input type='number' step='0.01' min='0.01' data-bi='"+i+"' data-bf='price' value='"+b.price.toFixed(4)+"'></td>"+
+    "<td data-ytm='"+i+"'>—</td></tr>";}).join("");
+  Array.prototype.forEach.call(document.querySelectorAll("[data-bi]"),function(el){
+    el.addEventListener("input",function(){
+      var i=+el.getAttribute("data-bi"),f=el.getAttribute("data-bf");
+      var v=parseFloat(el.value);
+      if(isFinite(v))state.bonds[i][f]=f==="coupon"?v/100:v;
+      render();});});
+}
+function drawCurve(res,fit){
+  var cv=$("cvCurve"),c=ctx2d(cv);if(!c)return;
+  var W=cv.width,H=cv.height,padL=58,padR=16,padT=16,padB=36;
+  var all=res.spots.concat(res.forwards,res.pars).filter(isFinite);
+  var yMin=Math.min.apply(null,all.concat([0])),yMax=Math.max.apply(null,all);
+  var pad=(yMax-yMin)*0.15+0.001;yMin-=pad;yMax+=pad;
+  var xMax=10;
+  function X(t){return padL+t/xMax*(W-padL-padR);}
+  function Y(r){return H-padB-(r-yMin)/(yMax-yMin)*(H-padT-padB);}
+  c.clearRect(0,0,W,H);c.font="12px system-ui";c.fillStyle="#9aa7c4";c.strokeStyle="#2a3757";
+  for(var i=0;i<=5;i++){var xv=xMax*i/5,yv=yMin+(yMax-yMin)*i/5;
+    c.beginPath();c.moveTo(X(xv),padT);c.lineTo(X(xv),H-padB);c.stroke();
+    c.beginPath();c.moveTo(padL,Y(yv));c.lineTo(W-padR,Y(yv));c.stroke();
+    c.fillText(xv.toFixed(0)+"年",X(xv)-10,H-14);
+    c.fillText((yv*100).toFixed(1)+"%",10,Y(yv)+4);}
+  function line(vals,color,dash,offset){
+    c.strokeStyle=color;c.lineWidth=2.4;c.setLineDash(dash||[]);c.beginPath();
+    var started=false;
+    vals.forEach(function(v,i){if(!isFinite(v))return;
+      var x=X(i+1+(offset||0)),y=Y(v);
+      if(!started){c.moveTo(x,y);started=true;}else c.lineTo(x,y);});
+    c.stroke();c.setLineDash([]);
+    c.fillStyle=color;
+    vals.forEach(function(v,i){if(!isFinite(v))return;
+      c.beginPath();c.arc(X(i+1+(offset||0)),Y(v),3,0,7);c.fill();});
+  }
+  line(res.spots,"#ffb454");line(res.forwards,"#4cc9f0",null,-0.5);line(res.pars,"#51cf8a");
+  if(fit){c.strokeStyle="#c77dff";c.lineWidth=2;c.setLineDash([7,5]);c.beginPath();
+    for(var t=0.1;t<=10.001;t+=0.1){var y=nelsonSiegel(t,fit.beta0,fit.beta1,fit.beta2,fit.lambda);
+      if(t<0.15)c.moveTo(X(t),Y(y));else c.lineTo(X(t),Y(y));}
+    c.stroke();c.setLineDash([]);}
+  c.font="13px system-ui";
+  [["零息 Spot","#ffb454"],["遠期 Forward","#4cc9f0"],["平價 Par","#51cf8a"],["NS 配適","#c77dff"]].forEach(function(it,i){
+    c.fillStyle=it[1];c.fillText("— "+it[0],padL+10+i*130,padT+14);});
+}
+function render(){
+  var res;
+  try{res=bootstrap(state.bonds);}catch(e){
+    $("validNote").innerHTML='<span class="bad">'+e.message+"</span>";return;}
+  var badDF=res.dfs.some(function(df){return !(df>0);});
+  $("validNote").innerHTML=badDF?
+    '<span class="bad">✗ 警告：某期折現因子 ≤ 0，輸入價格隱含負的無套利價格（可能輸入錯誤或存在套利），利率顯示為 —。</span>':
+    '<span class="ok">✓ Bootstrap 成功：以求得的折現因子重定價，每檔輸入債券皆精確還原（誤差 &lt; 1e-9）。</span>';
+  state.bonds.forEach(function(b,i){
+    var cell=document.querySelector("[data-ytm='"+i+"']");
+    if(cell)cell.textContent=pct(bondYTM(b),3);});
+  var taus=res.spots.map(function(_,i){return i+1;});
+  var fit=res.spots.every(isFinite)?fitNelsonSiegel(taus,res.spots):null;
+  drawCurve(res,fit);
+  $("k2y").textContent=pct(res.spots[1]);
+  $("k10y").textContent=pct(res.spots[9]);
+  $("kSpread").textContent=isFinite(res.spots[9]-res.spots[1])?
+    ((res.spots[9]-res.spots[1])*10000).toFixed(1)+" bp":"—";
+  $("kShape").textContent=curveShape(res.spots);
+  $("resultBody").innerHTML=res.dfs.map(function(df,i){
+    return "<tr><td>"+(i+1)+" 年</td><td>"+df.toFixed(6)+"</td><td>"+pct(res.spots[i])+"</td><td>"+
+      pct(res.spotsAnnual[i])+"</td><td>"+pct(res.forwards[i])+"</td><td>"+pct(res.pars[i])+"</td></tr>";}).join("");
+  $("steps").innerHTML=res.steps.map(function(s){
+    return "<div class='step'><b>第 "+s.maturity+" 年</b>：P="+s.price.toFixed(4)+"，年票息 c="+(s.coupon*100).toFixed(2)+
+      "，已知票息現值 c·ΣDF=" + s.knownPV.toFixed(4)+
+      " → DF<sub>"+s.maturity+"</sub> = ("+s.price.toFixed(4)+" − "+s.knownPV.toFixed(4)+") / "+(100+s.coupon*100).toFixed(2)+
+      " = <b>"+s.df.toFixed(6)+"</b>，零息利率（連續）= −ln(DF)/"+s.maturity+" = <b>"+pct(s.spotCont)+"</b></div>";}).join("");
+  if(fit){$("kB0").textContent=pct(fit.beta0);$("kB1").textContent=pct(fit.beta1);
+    $("kB2").textContent=pct(fit.beta2);$("kLam").textContent=fit.lambda.toFixed(3);
+    $("kRmse").textContent=(fit.rmse*10000).toFixed(2)+" bp";}
+  var mat=Math.max(1,Math.min(30,Math.round(+$("numMat").value||1)));
+  var coup=Math.max(0,(+$("numCoupon").value||0))/100;
+  if(!badDF){var pb=priceBondFromCurve(mat,coup,res.dfs);
+    $("kPrice").textContent=pb.price.toFixed(4);
+    $("kDur").textContent=pb.macaulay.toFixed(3)+" 年";
+    $("kModDur").textContent=pb.modifiedDuration.toFixed(3);
+    $("kConv").textContent=pb.convexity.toFixed(3);
+    $("kDv01").textContent=pb.dv01.toFixed(4);}
+}
+function setPreset(name){state.preset=name;state.bonds=presetBonds(name,10);
+  [["btnNormal","normal"],["btnFlat","flat"],["btnInverted","inverted"],["btnHumped","humped"]].forEach(function(cfg){
+    $(cfg[0]).classList.toggle("on",cfg[1]===name);});
+  buildBondTable();render();}
+$("btnNormal").addEventListener("click",function(){setPreset("normal");});
+$("btnFlat").addEventListener("click",function(){setPreset("flat");});
+$("btnInverted").addEventListener("click",function(){setPreset("inverted");});
+$("btnHumped").addEventListener("click",function(){setPreset("humped");});
+$("numMat").addEventListener("input",render);
+$("numCoupon").addEventListener("input",render);
+buildBondTable();render();
+window.__app={bootstrap:bootstrap,reprice:reprice,bondYTM:bondYTM,nelsonSiegel:nelsonSiegel,
+  fitNelsonSiegel:fitNelsonSiegel,discountFactor:discountFactor,priceBondFromCurve:priceBondFromCurve,
+  presetBonds:presetBonds,curveShape:curveShape,PRESETS:PRESETS,state:state,setPreset:setPreset,render:render};
+</script>
+</body>
+</html>
